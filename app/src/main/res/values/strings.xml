@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">NothingIsland</string>
+    <string name="overlay_channel_name">NothingIsland Overlay</string>
+    <string name="overlay_channel_desc">Keeps the floating Dynamic Island pill active over the camera cutout.</string>
+    <string name="overlay_notification_title">NothingIsland active</string>
+    <string name="overlay_notification_text">Floating pill monitoring camera cutout and edge light.</string>
+    <string name="notification_listener_label">NothingIsland Notifications</string>
+    <string name="accessibility_service_label">NothingIsland Gestures</string>
+    <string name="accessibility_service_description">Enables optional screenshot and status bar gesture shortcuts from the NothingIsland pill without blocking normal touches.</string>
+    <string name="cd_app_icon">App icon</string>
+    <string name="cd_island_pill">Dynamic Island floating capsule</string>
+    <string name="cd_album_art">Album artwork</string>
+    <string name="cd_play_pause">Play or pause media</string>
+    <string name="cd_previous_track">Previous track</string>
+    <string name="cd_next_track">Next track</string>
+    <string name="cd_dismiss">Dismiss</string>
+    <string name="cd_open_app">Open app</string>
+    <string name="cd_send_reply">Send quick reply</string>
+    <string name="cd_flashlight">Toggle flashlight</string>
+    <string name="cd_close_expanded">Collapse pill</string>
+    <string name="cd_color_wheel">HSV color wheel picker</string>
+    <string name="cd_permission_granted">Permission granted</string>
+    <string name="cd_permission_missing">Permission missing</string>
+    <string name="cd_call_mute">Toggle microphone mute</string>
+    <string name="cd_call_speaker">Toggle speakerphone</string>
+    <string name="cd_call_end">End call</string>
+</resources>

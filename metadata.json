@@ -1,0 +1,6 @@
+{
+  "name": "NothingIsland",
+  "description": "Dynamic Island and customizable Edge Light utility tailored for the Nothing Phone (3a) punch-hole camera.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
