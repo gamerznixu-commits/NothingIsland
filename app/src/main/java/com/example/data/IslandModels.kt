@@ -20,7 +20,6 @@ enum class EdgeLightMode(val title: String, val shortLabel: String) {
 
 enum class GestureAction(val label: String) {
     EXPAND("Expand Pill"),
-    FLASHLIGHT("Toggle Flashlight"),
     SCREENSHOT("Take Screenshot"),
     PLAY_PAUSE("Play / Pause Media"),
     OPEN_APP("Open Active App"),
@@ -41,8 +40,7 @@ enum class IslandEventType {
     BATTERY_LOW,
     BLUETOOTH,
     RINGER_MODE,
-    LIVE_ACTIVITY,
-    QUICK_DOCK
+    LIVE_ACTIVITY
 }
 
 enum class RingerModeState(val label: String) {
@@ -80,14 +78,14 @@ data class AppRule(
 data class IslandConfig(
     val overlayEnabled: Boolean = true,
     val autoStartOnBoot: Boolean = true,
-    // Calibration (dp offsets & dimensions)
+    // Fine-tune calibration relative to auto-detected DisplayCutout center (dp)
     val offsetX: Float = 0f,
-    val offsetY: Float = 10f,
-    val collapsedWidth: Float = 96f,
+    val offsetY: Float = 0f,
+    val collapsedWidth: Float = 104f,
     val collapsedHeight: Float = 32f,
     val cornerRadius: Float = 24f,
     val expandedWidth: Float = 360f,
-    val expandedHeight: Float = 176f,
+    val expandedHeight: Float = 168f,
     // Edge Light Color Studio
     val edgeLightEnabled: Boolean = true,
     val edgeLightMode: EdgeLightMode = EdgeLightMode.SOLID,
@@ -102,9 +100,9 @@ data class IslandConfig(
     // Theme & Behavior
     val theme: IslandTheme = IslandTheme.PURE_BLACK,
     val singleTapAction: GestureAction = GestureAction.EXPAND,
-    val doubleTapAction: GestureAction = GestureAction.FLASHLIGHT,
-    val longPressAction: GestureAction = GestureAction.PLAY_PAUSE,
-    val swipeLeftAction: GestureAction = GestureAction.SKIP_NEXT,
+    val doubleTapAction: GestureAction = GestureAction.NONE,
+    val longPressAction: GestureAction = GestureAction.NONE,
+    val swipeLeftAction: GestureAction = GestureAction.DISMISS,
     val swipeRightAction: GestureAction = GestureAction.DISMISS,
     // Smart Rules
     val autoHideLandscapeFullscreen: Boolean = true,
@@ -115,7 +113,7 @@ data class IslandConfig(
     val batteryAlertsEnabled: Boolean = true,
     val bluetoothAlertsEnabled: Boolean = true,
     val ringerAlertsEnabled: Boolean = true,
-    // Quick Launch Dock (up to 4 packages)
+    // Kept for schema compatibility
     val quickLaunchPackages: List<String> = emptyList(),
     // Per-app rules (inclusion + custom edge light color)
     val appRules: Map<String, AppRule> = emptyMap(),
@@ -249,12 +247,18 @@ data class IslandRuntimeState(
     val network: NetworkTelemetry = NetworkTelemetry(),
     val cameraInUse: Boolean = false,
     val micInUse: Boolean = false,
-    val flashlightOn: Boolean = false,
     val edgeLightTrigger: EdgeLightTrigger = EdgeLightTrigger(),
+    val edgeLightVisible: Boolean = false,
     val overlayRunning: Boolean = false,
     val permissions: PermissionStatus = PermissionStatus(),
     val previewModeActive: Boolean = false
-)
+) {
+    val hasVisibleContent: Boolean
+        get() = previewModeActive ||
+            isExpanded ||
+            edgeLightVisible ||
+            activeEvent != IslandEventType.IDLE
+}
 
 data class InstalledAppInfo(
     val packageName: String,

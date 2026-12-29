@@ -26,10 +26,12 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlin.math.roundToInt
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -60,6 +62,15 @@ fun CalibrationScreen(
     onResetPreset: () -> Unit
 ) {
     var previewExpanded by remember { mutableStateOf(false) }
+
+    // Keep live overlay visible over the camera cutout only while actively calibrating
+    DisposableEffect(Unit) {
+        IslandStateHub.setPreviewMode(true)
+        onDispose {
+            IslandStateHub.setPreviewMode(false)
+            IslandStateHub.expandOrCollapse(false)
+        }
+    }
 
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -138,18 +149,19 @@ fun CalibrationScreen(
                 Box(
                     modifier = Modifier.offset(
                         x = config.offsetX.dp,
-                        y = (config.offsetY - 8f).coerceAtLeast(0f).dp
+                        y = (12f + config.offsetY).coerceAtLeast(0f).dp
                     )
                 ) {
                     IslandOverlayHost(
                         config = config,
                         runtime = runtime.copy(isExpanded = previewExpanded),
-                        allowGestureDispatch = false
+                        allowGestureDispatch = false,
+                        forceVisible = true
                     )
                 }
 
                 Text(
-                    text = "X ${config.offsetX.toInt()}dp • Y ${config.offsetY.toInt()}dp • ${config.collapsedWidth.toInt()}×${config.collapsedHeight.toInt()}",
+                    text = "AUTO CUTOUT + X ${config.offsetX.roundToInt()}dp • Y ${config.offsetY.roundToInt()}dp • ${config.collapsedWidth.roundToInt()}×${config.collapsedHeight.roundToInt()}",
                     style = MaterialTheme.typography.labelSmall,
                     color = SecondaryInk,
                     modifier = Modifier
@@ -159,26 +171,28 @@ fun CalibrationScreen(
             }
         }
 
-        // Position sliders
+        // Position sliders (1dp fine increments relative to auto-detected DisplayCutout center)
         item {
-            NothingSectionHeader(title = "Position Offset", trailing = "DP")
+            NothingSectionHeader(title = "Position Fine-Tune", trailing = "1 DP STEP")
             Spacer(Modifier.height(6.dp))
             NothingCard {
                 NothingSliderRow(
-                    label = "X Position (Horizontal)",
-                    valueText = "${config.offsetX.toInt()} dp",
+                    label = "X Offset from Cutout Center",
+                    valueText = "${config.offsetX.roundToInt()} dp",
                     value = config.offsetX,
                     valueRange = -120f..120f,
-                    onValueChange = { v -> onUpdateConfig { it.copy(offsetX = v) } },
+                    steps = 239,
+                    onValueChange = { v -> onUpdateConfig { it.copy(offsetX = v.roundToInt().toFloat()) } },
                     testTag = "slider_offset_x"
                 )
                 Spacer(Modifier.height(6.dp))
                 NothingSliderRow(
-                    label = "Y Position (Vertical)",
-                    valueText = "${config.offsetY.toInt()} dp",
+                    label = "Y Offset from Cutout Center",
+                    valueText = "${config.offsetY.roundToInt()} dp",
                     value = config.offsetY,
-                    valueRange = 0f..72f,
-                    onValueChange = { v -> onUpdateConfig { it.copy(offsetY = v) } },
+                    valueRange = -24f..48f,
+                    steps = 71,
+                    onValueChange = { v -> onUpdateConfig { it.copy(offsetY = v.roundToInt().toFloat()) } },
                     testTag = "slider_offset_y"
                 )
             }
@@ -186,39 +200,42 @@ fun CalibrationScreen(
 
         // Collapsed Pill sliders
         item {
-            NothingSectionHeader(title = "Collapsed Pill Dimensions", trailing = "IDLE")
+            NothingSectionHeader(title = "Collapsed Pill Dimensions", trailing = "1 DP STEP")
             Spacer(Modifier.height(6.dp))
             NothingCard {
                 NothingSliderRow(
                     label = "Collapsed Width",
-                    valueText = "${config.collapsedWidth.toInt()} dp",
+                    valueText = "${config.collapsedWidth.roundToInt()} dp",
                     value = config.collapsedWidth,
                     valueRange = 44f..220f,
+                    steps = 175,
                     onValueChange = { v ->
                         previewExpanded = false
-                        onUpdateConfig { it.copy(collapsedWidth = v) }
+                        onUpdateConfig { it.copy(collapsedWidth = v.roundToInt().toFloat()) }
                     },
                     testTag = "slider_collapsed_w"
                 )
                 Spacer(Modifier.height(6.dp))
                 NothingSliderRow(
                     label = "Collapsed Height",
-                    valueText = "${config.collapsedHeight.toInt()} dp",
+                    valueText = "${config.collapsedHeight.roundToInt()} dp",
                     value = config.collapsedHeight,
                     valueRange = 20f..54f,
+                    steps = 33,
                     onValueChange = { v ->
                         previewExpanded = false
-                        onUpdateConfig { it.copy(collapsedHeight = v) }
+                        onUpdateConfig { it.copy(collapsedHeight = v.roundToInt().toFloat()) }
                     },
                     testTag = "slider_collapsed_h"
                 )
                 Spacer(Modifier.height(6.dp))
                 NothingSliderRow(
                     label = "Corner Radius",
-                    valueText = "${config.cornerRadius.toInt()} dp",
+                    valueText = "${config.cornerRadius.roundToInt()} dp",
                     value = config.cornerRadius,
                     valueRange = 4f..32f,
-                    onValueChange = { v -> onUpdateConfig { it.copy(cornerRadius = v) } },
+                    steps = 27,
+                    onValueChange = { v -> onUpdateConfig { it.copy(cornerRadius = v.roundToInt().toFloat()) } },
                     testTag = "slider_corner_radius"
                 )
             }
@@ -226,31 +243,33 @@ fun CalibrationScreen(
 
         // Expanded Pill sliders
         item {
-            NothingSectionHeader(title = "Expanded Pill Dimensions", trailing = "OPEN")
+            NothingSectionHeader(title = "Expanded Pill Dimensions", trailing = "1 DP STEP")
             Spacer(Modifier.height(6.dp))
             NothingCard {
                 NothingSliderRow(
                     label = "Expanded Width",
-                    valueText = "${config.expandedWidth.toInt()} dp",
+                    valueText = "${config.expandedWidth.roundToInt()} dp",
                     value = config.expandedWidth,
                     valueRange = 260f..396f,
+                    steps = 135,
                     onValueChange = { v ->
                         previewExpanded = true
                         IslandStateHub.expandOrCollapse(true)
-                        onUpdateConfig { it.copy(expandedWidth = v) }
+                        onUpdateConfig { it.copy(expandedWidth = v.roundToInt().toFloat()) }
                     },
                     testTag = "slider_expanded_w"
                 )
                 Spacer(Modifier.height(6.dp))
                 NothingSliderRow(
                     label = "Expanded Height",
-                    valueText = "${config.expandedHeight.toInt()} dp",
+                    valueText = "${config.expandedHeight.roundToInt()} dp",
                     value = config.expandedHeight,
                     valueRange = 110f..260f,
+                    steps = 149,
                     onValueChange = { v ->
                         previewExpanded = true
                         IslandStateHub.expandOrCollapse(true)
-                        onUpdateConfig { it.copy(expandedHeight = v) }
+                        onUpdateConfig { it.copy(expandedHeight = v.roundToInt().toFloat()) }
                     },
                     testTag = "slider_expanded_h"
                 )
@@ -297,19 +316,12 @@ fun CalibrationScreen(
                     onCheckedChange = { v -> onUpdateConfig { it.copy(splitActivitiesEnabled = v) } },
                     testTag = "toggle_split_activities"
                 )
-                NothingToggleRow(
-                    title = "Network & Hotspot Indicator",
-                    subtitle = "Compact live download speed & hotspot dot when idle",
-                    checked = config.networkSpeedEnabled,
-                    onCheckedChange = { v -> onUpdateConfig { it.copy(networkSpeedEnabled = v) } },
-                    testTag = "toggle_network_speed"
-                )
             }
         }
 
         item {
             Text(
-                text = "Drag sliders while viewing the real floating capsule above your Nothing Phone (3a) camera cutout. All values auto-save.",
+                text = "Auto-centered to your Nothing Phone (3a) DisplayCutout camera. The live pill stays visible only while calibrating and auto-hides when idle.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = StatusGreen.copy(alpha = 0.8f),
                 modifier = Modifier.padding(horizontal = 4.dp, vertical = 4.dp)

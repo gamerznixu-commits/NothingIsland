@@ -26,8 +26,6 @@ import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.Bolt
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.FlashlightOff
-import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -138,7 +136,7 @@ fun HomeScreen(
         item {
             NothingSectionHeader(
                 title = "Permission Setup",
-                trailing = "${listOf(perms.overlayGranted, perms.notificationListenerGranted, perms.accessibilityGranted, perms.batteryOptimizationIgnored).count { it }}/4 READY"
+                trailing = "${listOf(perms.overlayGranted, perms.notificationListenerGranted).count { it }}/2 CORE"
             )
             Spacer(Modifier.height(6.dp))
             NothingCard(
@@ -150,6 +148,7 @@ fun HomeScreen(
                     subtitle = "Draws the floating pill over the camera",
                     granted = perms.overlayGranted,
                     requiredLabel = "REQUIRED",
+                    isOptional = false,
                     onClick = { PermissionChecker.openOverlaySettings(context) },
                     testTag = "perm_overlay_row"
                 )
@@ -157,9 +156,10 @@ fun HomeScreen(
                 PermissionRow(
                     icon = Icons.Rounded.NotificationsActive,
                     title = "Notification Access",
-                    subtitle = "Reads alerts, media sessions & quick replies",
+                    subtitle = "Event-driven alerts, media & quick replies",
                     granted = perms.notificationListenerGranted,
                     requiredLabel = "REQUIRED",
+                    isOptional = false,
                     onClick = { PermissionChecker.openNotificationListenerSettings(context) },
                     testTag = "perm_notif_row"
                 )
@@ -167,19 +167,21 @@ fun HomeScreen(
                 PermissionRow(
                     icon = Icons.Rounded.TouchApp,
                     title = "Accessibility Service",
-                    subtitle = "Optional screenshot & smooth gesture shortcuts",
+                    subtitle = "Optional screenshot shortcut",
                     granted = perms.accessibilityGranted,
                     requiredLabel = "OPTIONAL",
+                    isOptional = true,
                     onClick = { PermissionChecker.openAccessibilitySettings(context) },
                     testTag = "perm_access_row"
                 )
                 ChecklistDivider()
                 PermissionRow(
                     icon = Icons.Rounded.BatteryChargingFull,
-                    title = "Ignore Battery Optimizations",
-                    subtitle = "Keeps NothingIsland alive on Nothing OS",
+                    title = "Battery Optimization",
+                    subtitle = "Optional · only adjust if Nothing OS stops alerts",
                     granted = perms.batteryOptimizationIgnored,
-                    requiredLabel = "RECOMMENDED",
+                    requiredLabel = "OPTIONAL",
+                    isOptional = true,
                     onClick = { PermissionChecker.requestIgnoreBatteryOptimizations(context) },
                     testTag = "perm_battery_row"
                 )
@@ -202,7 +204,7 @@ fun HomeScreen(
                         )
                         Text(
                             text = if (config.overlayEnabled && perms.overlayGranted) {
-                                "Anchored at X:${config.offsetX.toInt()} Y:${config.offsetY.toInt()} • ${config.theme.title}"
+                                "Auto-hides when idle • ${config.theme.title}"
                             } else if (!perms.overlayGranted) {
                                 "Grant overlay permission above to start"
                             } else {
@@ -259,23 +261,14 @@ fun HomeScreen(
             }
         }
 
-        // Live Utility Controls (Real Torch, Countdown Timer, Stopwatch)
+        // Live Island Timers (torch & quick-launch shortcuts removed for clean UX)
         item {
-            NothingSectionHeader(title = "Live Island Controls", trailing = "HARDWARE")
+            NothingSectionHeader(title = "Timers", trailing = "ON-DEMAND")
             Spacer(Modifier.height(6.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                QuickUtilityTile(
-                    icon = if (runtime.flashlightOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                    title = "Torch",
-                    value = if (runtime.flashlightOn) "ON" else "OFF",
-                    accent = if (runtime.flashlightOn) SignalWhite else SecondaryInk,
-                    active = runtime.flashlightOn,
-                    onClick = { IslandStateHub.toggleFlashlight?.invoke() },
-                    modifier = Modifier.weight(1f).testTag("utility_torch_tile")
-                )
                 QuickUtilityTile(
                     icon = Icons.Rounded.Timer,
                     title = "5m Timer",
@@ -306,13 +299,12 @@ fun HomeScreen(
             Spacer(Modifier.height(6.dp))
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 val items = listOf(
-                    IslandEventType.IDLE to "Idle",
+                    IslandEventType.IDLE to "Hidden",
                     IslandEventType.CHARGING to "Battery",
                     IslandEventType.RINGER_MODE to "Ringer",
                     IslandEventType.TIMER to "Timer",
                     IslandEventType.STOPWATCH to "Stopwatch",
-                    IslandEventType.BLUETOOTH to "Bluetooth",
-                    IslandEventType.QUICK_DOCK to "Quick Dock"
+                    IslandEventType.BLUETOOTH to "Bluetooth"
                 )
                 items(items) { (event, label) ->
                     val selected = runtime.activeEvent == event
@@ -391,9 +383,15 @@ private fun PermissionRow(
     subtitle: String,
     granted: Boolean,
     requiredLabel: String,
+    isOptional: Boolean,
     onClick: () -> Unit,
     testTag: String
 ) {
+    val badgeColor = when {
+        granted -> StatusGreen
+        isOptional -> SecondaryInk
+        else -> NothingRed
+    }
     Row(
         modifier = Modifier
             .fillMaxWidth()
@@ -407,13 +405,13 @@ private fun PermissionRow(
             modifier = Modifier
                 .size(40.dp)
                 .clip(RoundedCornerShape(12.dp))
-                .background(if (granted) StatusGreen.copy(alpha = 0.14f) else NothingRed.copy(alpha = 0.14f)),
+                .background(badgeColor.copy(alpha = 0.14f)),
             contentAlignment = Alignment.Center
         ) {
             Icon(
                 imageVector = if (granted) Icons.Rounded.CheckCircle else icon,
                 contentDescription = stringResource(if (granted) R.string.cd_permission_granted else R.string.cd_permission_missing),
-                tint = if (granted) StatusGreen else NothingRed,
+                tint = badgeColor,
                 modifier = Modifier.size(20.dp)
             )
         }
@@ -425,15 +423,15 @@ private fun PermissionRow(
                 Text(
                     text = if (granted) "ACTIVE" else requiredLabel,
                     style = MaterialTheme.typography.labelSmall,
-                    color = if (granted) StatusGreen else NothingRed
+                    color = badgeColor
                 )
             }
             Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = SecondaryInk)
         }
         Icon(
-            imageVector = if (granted) Icons.Rounded.ChevronRight else Icons.Rounded.WarningAmber,
+            imageVector = if (granted || isOptional) Icons.Rounded.ChevronRight else Icons.Rounded.WarningAmber,
             contentDescription = null,
-            tint = if (granted) SecondaryInk else NothingRed,
+            tint = if (granted || isOptional) SecondaryInk else NothingRed,
             modifier = Modifier.size(20.dp)
         )
     }

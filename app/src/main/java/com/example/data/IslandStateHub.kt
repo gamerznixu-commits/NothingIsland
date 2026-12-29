@@ -16,8 +16,11 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 /**
- * Shared in-process state hub connecting OverlayService, NotificationListenerService,
+ * Shared in-process event-driven state hub connecting OverlayService, NotificationListenerService,
  * AccessibilityService, MediaControllerManager, SystemEventMonitor, and MainActivity UI.
+ *
+ * The pill automatically hides (IslandEventType.IDLE + isExpanded = false) when there are
+ * no active notifications, playing media, calls, timers, or calibration preview active.
  */
 object IslandStateHub {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -29,13 +32,14 @@ object IslandStateHub {
     val runtime: StateFlow<IslandRuntimeState> = _runtime.asStateFlow()
 
     private var transientResetJob: Job? = null
+    private var mediaPauseHideJob: Job? = null
+    private var glowHideJob: Job? = null
 
     // Action hooks registered by active services
     var mediaSkipNext: (() -> Unit)? = null
     var mediaSkipPrevious: (() -> Unit)? = null
     var mediaTogglePlayPause: (() -> Unit)? = null
     var mediaSeekTo: ((Long) -> Unit)? = null
-    var toggleFlashlight: (() -> Unit)? = null
     var performScreenshot: (() -> Unit)? = null
     var toggleCallMute: (() -> Unit)? = null
     var toggleCallSpeaker: (() -> Unit)? = null
@@ -48,16 +52,34 @@ object IslandStateHub {
         _runtime.update(transform)
     }
 
+    fun setPreviewMode(active: Boolean) {
+        _runtime.update { st ->
+            st.copy(previewModeActive = active)
+        }
+    }
+
     fun triggerEdgeLight(appColorArgb: Long? = null, packageName: String? = null) {
+        val cfg = _config.value
         val now = System.currentTimeMillis()
+        val singleLapMs = (cfg.edgeDurationMs / cfg.edgeSpeed.coerceIn(0.4f, 2.5f))
+            .toLong()
+            .coerceIn(600L, 6000L)
+        val totalMs = singleLapMs * cfg.edgeRepeatCount.coerceIn(1, 6) + 500L
+
         _runtime.update {
             it.copy(
                 edgeLightTrigger = EdgeLightTrigger(
                     id = now,
                     appColorArgb = appColorArgb,
                     packageName = packageName
-                )
+                ),
+                edgeLightVisible = true
             )
+        }
+        glowHideJob?.cancel()
+        glowHideJob = scope.launch {
+            delay(totalMs)
+            _runtime.update { it.copy(edgeLightVisible = false) }
         }
     }
 
@@ -94,14 +116,31 @@ object IslandStateHub {
                     liveActivity = clearedLive
                 )
             )
+            val clearedAffected = state.activeNotification?.key == key || state.activeCall?.key == key
             state.copy(
                 activeNotification = clearedNotif,
                 activeCall = clearedCall,
                 liveActivity = clearedLive,
-                activeEvent = if (state.activeNotification?.key == key || state.activeCall?.key == key) nextEvent else state.activeEvent,
-                isExpanded = if (nextEvent == IslandEventType.IDLE && state.activeNotification?.key == key) false else state.isExpanded
+                activeEvent = if (clearedAffected) nextEvent else state.activeEvent,
+                isExpanded = if (nextEvent == IslandEventType.IDLE && clearedAffected) false else state.isExpanded
             )
         }
+    }
+
+    fun onMediaPaused() {
+        mediaPauseHideJob?.cancel()
+        mediaPauseHideJob = scope.launch {
+            delay(4000L)
+            _runtime.update { st ->
+                if (st.activeMedia?.isPlaying != true && !st.isExpanded && st.activeEvent == IslandEventType.MEDIA) {
+                    st.copy(activeEvent = computeRestingEvent(st, ignorePausedMedia = true))
+                } else st
+            }
+        }
+    }
+
+    fun cancelMediaPauseHide() {
+        mediaPauseHideJob?.cancel()
     }
 
     fun showTransientEvent(event: IslandEventType, durationMs: Long = 3400L) {
@@ -111,18 +150,31 @@ object IslandStateHub {
 
     fun expandOrCollapse(expand: Boolean) {
         _runtime.update { state ->
-            val nextEvent = if (expand && state.activeEvent == IslandEventType.IDLE) {
-                computeExpandedFallbackEvent(state)
+            if (!expand) {
+                // Collapsing paused media returns pill to auto-hidden idle state if nothing else is playing
+                val resting = if (state.activeEvent == IslandEventType.MEDIA && state.activeMedia?.isPlaying != true) {
+                    computeRestingEvent(state, ignorePausedMedia = true)
+                } else {
+                    state.activeEvent
+                }
+                state.copy(isExpanded = false, activeEvent = resting)
             } else {
-                state.activeEvent
+                val target = if (state.activeEvent == IslandEventType.IDLE) {
+                    computeExpandedFallbackEvent(state)
+                } else {
+                    state.activeEvent
+                }
+                if (target == IslandEventType.IDLE && !state.previewModeActive) {
+                    state
+                } else {
+                    state.copy(isExpanded = true, activeEvent = target)
+                }
             }
-            state.copy(isExpanded = expand, activeEvent = nextEvent)
         }
     }
 
     fun toggleExpanded() {
-        val current = _runtime.value.isExpanded
-        expandOrCollapse(!current)
+        expandOrCollapse(!_runtime.value.isExpanded)
     }
 
     fun dismissCurrentEvent() {
@@ -133,7 +185,8 @@ object IslandStateHub {
                 activeNotification = clearedNotif,
                 isExpanded = false
             )
-            updated.copy(activeEvent = computeRestingEvent(updated))
+            val ignorePaused = state.activeEvent == IslandEventType.MEDIA && state.activeMedia?.isPlaying != true
+            updated.copy(activeEvent = computeRestingEvent(updated, ignoreTransient = true, ignorePausedMedia = ignorePaused))
         }
     }
 
@@ -169,7 +222,6 @@ object IslandStateHub {
     fun executeGesture(context: Context, action: GestureAction) {
         when (action) {
             GestureAction.EXPAND -> toggleExpanded()
-            GestureAction.FLASHLIGHT -> toggleFlashlight?.invoke()
             GestureAction.SCREENSHOT -> performScreenshot?.invoke()
             GestureAction.PLAY_PAUSE -> mediaTogglePlayPause?.invoke()
             GestureAction.SKIP_NEXT -> mediaSkipNext?.invoke()
@@ -215,7 +267,13 @@ object IslandStateHub {
                             state.activeEvent == IslandEventType.RINGER_MODE
                         )
                 ) {
-                    state.copy(activeEvent = computeRestingEvent(state, ignoreTransient = true))
+                    state.copy(
+                        activeEvent = computeRestingEvent(
+                            state,
+                            ignoreTransient = true,
+                            ignorePausedMedia = true
+                        )
+                    )
                 } else state
             }
         }
@@ -225,17 +283,19 @@ object IslandStateHub {
         return when {
             state.activeCall != null -> IslandEventType.CALL
             state.activeNotification != null -> IslandEventType.NOTIFICATION
+            state.activeMedia?.isPlaying == true -> IslandEventType.MEDIA
             state.activeMedia?.isActive == true -> IslandEventType.MEDIA
             state.timer.isRunning || state.timer.isFinished -> IslandEventType.TIMER
             state.stopwatch.isRunning -> IslandEventType.STOPWATCH
             state.liveActivity != null -> IslandEventType.LIVE_ACTIVITY
-            else -> IslandEventType.QUICK_DOCK
+            else -> IslandEventType.IDLE
         }
     }
 
     private fun computeRestingEvent(
         state: IslandRuntimeState,
-        ignoreTransient: Boolean = false
+        ignoreTransient: Boolean = false,
+        ignorePausedMedia: Boolean = false
     ): IslandEventType {
         return when {
             state.activeCall != null -> IslandEventType.CALL
@@ -244,7 +304,7 @@ object IslandStateHub {
             state.timer.isRunning -> IslandEventType.TIMER
             state.stopwatch.isRunning -> IslandEventType.STOPWATCH
             state.liveActivity != null && _config.value.liveActivityPinningEnabled -> IslandEventType.LIVE_ACTIVITY
-            state.activeMedia?.isActive == true -> IslandEventType.MEDIA
+            !ignorePausedMedia && state.activeMedia?.isActive == true -> IslandEventType.MEDIA
             else -> IslandEventType.IDLE
         }
     }

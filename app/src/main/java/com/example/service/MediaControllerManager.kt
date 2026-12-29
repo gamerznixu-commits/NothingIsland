@@ -8,30 +8,23 @@ import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import com.example.data.ActiveMediaInfo
 import com.example.data.IslandEventType
 import com.example.data.IslandStateHub
 import com.example.util.ColorExtractor
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 /**
- * Observes active system media sessions via MediaSessionManager and forwards
- * playback controls (play/pause, next, previous, seek) directly to the active player.
+ * Purely event-driven MediaSessionManager listener with zero background polling loops.
+ * Progress bar interpolation is computed only while the expanded media card is visible.
+ * Automatically hides the pill a few seconds after media pauses or ends.
  */
 class MediaControllerManager(context: Context) {
 
     private val sessionMgr = context.getSystemService(MediaSessionManager::class.java)
     private val uiHandler = Handler(Looper.getMainLooper())
-    private val coroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var currentController: MediaController? = null
-    private var tickerJob: Job? = null
     private var listening = false
 
     private val activeListObserver =
@@ -44,12 +37,16 @@ class MediaControllerManager(context: Context) {
         override fun onMetadataChanged(metadata: MediaMetadata?) = syncMediaSnapshot()
         override fun onSessionDestroyed() {
             currentController = null
-            stopTicker()
+            IslandStateHub.cancelMediaPauseHide()
             IslandStateHub.updateRuntime { st ->
                 val next = if (st.activeEvent == IslandEventType.MEDIA) {
                     IslandEventType.IDLE
                 } else st.activeEvent
-                st.copy(activeMedia = null, activeEvent = next)
+                st.copy(
+                    activeMedia = null,
+                    activeEvent = next,
+                    isExpanded = if (st.activeEvent == IslandEventType.MEDIA) false else st.isExpanded
+                )
             }
         }
     }
@@ -75,13 +72,14 @@ class MediaControllerManager(context: Context) {
             currentController?.unregisterCallback(sessionCallback)
         }
         currentController = null
-        stopTicker()
+        IslandStateHub.cancelMediaPauseHide()
         listening = false
     }
 
     private fun selectController(list: List<MediaController>) {
         val chosen = list.firstOrNull {
-            it.playbackState?.state == PlaybackState.STATE_PLAYING
+            it.playbackState?.state == PlaybackState.STATE_PLAYING ||
+                it.playbackState?.state == PlaybackState.STATE_BUFFERING
         } ?: list.firstOrNull()
 
         if (currentController?.sessionToken == chosen?.sessionToken) {
@@ -98,12 +96,16 @@ class MediaControllerManager(context: Context) {
     private fun syncMediaSnapshot() {
         val ctrl = currentController
         if (ctrl == null) {
-            stopTicker()
+            IslandStateHub.cancelMediaPauseHide()
             IslandStateHub.updateRuntime { st ->
                 val next = if (st.activeEvent == IslandEventType.MEDIA) {
                     IslandEventType.IDLE
                 } else st.activeEvent
-                st.copy(activeMedia = null, activeEvent = next)
+                st.copy(
+                    activeMedia = null,
+                    activeEvent = next,
+                    isExpanded = if (st.activeEvent == IslandEventType.MEDIA) false else st.isExpanded
+                )
             }
             return
         }
@@ -123,6 +125,9 @@ class MediaControllerManager(context: Context) {
         val totalMs = meta.getLong(MediaMetadata.METADATA_KEY_DURATION).coerceAtLeast(0L)
         val playing = pb?.state == PlaybackState.STATE_PLAYING ||
             pb?.state == PlaybackState.STATE_BUFFERING
+        val stopped = pb == null ||
+            pb.state == PlaybackState.STATE_STOPPED ||
+            pb.state == PlaybackState.STATE_NONE
         val posMs = (pb?.position ?: 0L).coerceAtLeast(0L)
         val accent = ColorExtractor.extractDominantColor(artBmp, 0xFFD71921L)
 
@@ -135,43 +140,29 @@ class MediaControllerManager(context: Context) {
             durationMs = totalMs,
             positionMs = posMs,
             dominantColorArgb = accent,
-            updatedAtMs = System.currentTimeMillis()
+            updatedAtMs = SystemClock.elapsedRealtime()
         )
 
         IslandStateHub.updateRuntime { st ->
-            val promote = st.activeCall == null &&
-                st.activeEvent != IslandEventType.NOTIFICATION &&
-                (playing || st.activeEvent == IslandEventType.IDLE)
+            val shouldShow = playing && st.activeCall == null &&
+                st.activeEvent != IslandEventType.NOTIFICATION
+            val nextEvent = when {
+                stopped && st.activeEvent == IslandEventType.MEDIA -> IslandEventType.IDLE
+                shouldShow -> IslandEventType.MEDIA
+                else -> st.activeEvent
+            }
             st.copy(
-                activeMedia = snapshot,
-                activeEvent = if (promote) IslandEventType.MEDIA else st.activeEvent
+                activeMedia = if (stopped) null else snapshot,
+                activeEvent = nextEvent,
+                isExpanded = if (stopped && st.activeEvent == IslandEventType.MEDIA) false else st.isExpanded
             )
         }
 
-        if (playing) startTicker() else stopTicker()
-    }
-
-    private fun startTicker() {
-        tickerJob?.cancel()
-        tickerJob = coroutineScope.launch {
-            while (isActive) {
-                delay(1000L)
-                val ctrl = currentController ?: break
-                val pb = ctrl.playbackState ?: continue
-                if (pb.state == PlaybackState.STATE_PLAYING) {
-                    val pos = pb.position.coerceAtLeast(0L)
-                    IslandStateHub.updateRuntime { st ->
-                        val m = st.activeMedia ?: return@updateRuntime st
-                        st.copy(activeMedia = m.copy(positionMs = pos))
-                    }
-                }
-            }
+        if (playing) {
+            IslandStateHub.cancelMediaPauseHide()
+        } else {
+            IslandStateHub.onMediaPaused()
         }
-    }
-
-    private fun stopTicker() {
-        tickerJob?.cancel()
-        tickerJob = null
     }
 
     fun togglePlayback() {

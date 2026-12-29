@@ -1,25 +1,32 @@
 package com.example.ui.overlay
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.scaleIn
+import androidx.compose.animation.scaleOut
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -50,14 +57,13 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -67,7 +73,6 @@ import com.example.data.IslandRuntimeState
 import com.example.data.IslandStateHub
 import com.example.data.IslandTheme
 import com.example.data.RingerModeState
-import com.example.service.SystemEventMonitor
 import com.example.service.TimerStopwatchController
 import com.example.ui.theme.NothingRed
 import com.example.ui.theme.PrivacyOrange
@@ -78,6 +83,11 @@ import com.example.ui.theme.WarmAmber
 /**
  * Shared Dynamic Island host rendered identically inside WindowManager overlay
  * and the in-app Calibration / Studio live previews.
+ *
+ * Touch handling is instant:
+ * - Single tap on the collapsed pill expands immediately (no double-tap wait or competing detectors).
+ * - Tapping outside or swiping left/right dismisses/collapses smoothly.
+ * - Snappy spring animation (~180–220ms).
  */
 @Composable
 fun IslandOverlayHost(
@@ -86,11 +96,13 @@ fun IslandOverlayHost(
     onReplyFocusChanged: (Boolean) -> Unit = {},
     alwaysAnimateEdgeLight: Boolean = false,
     allowGestureDispatch: Boolean = true,
+    forceVisible: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
 
+    val shouldBeVisible = forceVisible || alwaysAnimateEdgeLight || runtime.hasVisibleContent
     val isExpanded = runtime.isExpanded
     val showDualBubble = !isExpanded &&
         config.splitActivitiesEnabled &&
@@ -98,10 +110,7 @@ fun IslandOverlayHost(
 
     val targetWidthDp = when {
         isExpanded -> config.expandedWidth.dp
-        runtime.activeEvent == IslandEventType.IDLE &&
-            !runtime.cameraInUse && !runtime.micInUse &&
-            !(config.networkSpeedEnabled && runtime.network.downloadBytesPerSec > 0) ->
-            config.collapsedWidth.dp
+        runtime.activeEvent == IslandEventType.IDLE -> config.collapsedWidth.dp
         runtime.activeEvent == IslandEventType.MEDIA -> (config.collapsedWidth + 92f).dp
         runtime.activeEvent == IslandEventType.CALL -> (config.collapsedWidth + 104f).dp
         runtime.activeEvent == IslandEventType.TIMER ||
@@ -115,141 +124,154 @@ fun IslandOverlayHost(
         else -> (config.collapsedWidth + 46f).dp
     }
     val targetHeightDp = if (isExpanded) config.expandedHeight.dp else config.collapsedHeight.dp
-    val targetRadiusDp = if (isExpanded) 32.dp else config.cornerRadius.dp
+    val targetRadiusDp = if (isExpanded) 30.dp else config.cornerRadius.dp
 
-    val animatedWidth by animateDpAsState(
-        targetValue = targetWidthDp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "pill_width"
-    )
-    val animatedHeight by animateDpAsState(
-        targetValue = targetHeightDp,
-        animationSpec = spring(dampingRatio = 0.72f, stiffness = Spring.StiffnessMediumLow),
-        label = "pill_height"
-    )
-    val animatedRadius by animateDpAsState(
-        targetValue = targetRadiusDp,
-        animationSpec = spring(dampingRatio = 0.78f, stiffness = Spring.StiffnessMediumLow),
-        label = "pill_radius"
-    )
+    // Snappy spring physics (~180–220ms settle)
+    val snappySpring = remember {
+        spring<androidx.compose.ui.unit.Dp>(
+            dampingRatio = 0.80f,
+            stiffness = Spring.StiffnessMedium
+        )
+    }
 
-    val glowBuffer = (config.edgeGlowBlurDp * 1.4f + 8f).dp
+    val animatedWidth by animateDpAsState(targetValue = targetWidthDp, animationSpec = snappySpring, label = "pill_width")
+    val animatedHeight by animateDpAsState(targetValue = targetHeightDp, animationSpec = snappySpring, label = "pill_height")
+    val animatedRadius by animateDpAsState(targetValue = targetRadiusDp, animationSpec = snappySpring, label = "pill_radius")
+
+    val glowBuffer = (config.edgeGlowBlurDp * 1.2f + 6f).dp
+    val pillShape = RoundedCornerShape(animatedRadius)
     var dragAccum by remember { mutableFloatStateOf(0f) }
 
-    val pillShape = RoundedCornerShape(animatedRadius)
-
-    Row(
-        modifier = modifier,
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    AnimatedVisibility(
+        visible = shouldBeVisible,
+        enter = scaleIn(initialScale = 0.82f, animationSpec = tween(170)) + fadeIn(tween(140)),
+        exit = scaleOut(targetScale = 0.82f, animationSpec = tween(130)) + fadeOut(tween(110)),
+        modifier = modifier
     ) {
-        Box(
-            modifier = Modifier
-                .width(animatedWidth + glowBuffer * 2)
-                .height(animatedHeight + glowBuffer * 2),
-            contentAlignment = Alignment.Center
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            // Pill body container
+            // Outer container reserves room for glow without stealing inner single taps
             Box(
                 modifier = Modifier
-                    .width(animatedWidth)
-                    .height(animatedHeight)
-                    .clip(pillShape)
-                    .then(themedPillModifier(config.theme, pillShape))
-                    .semantics { contentDescription = "Dynamic Island floating capsule" }
-                    .testTag("dynamic_island_pill")
-                    .then(
-                        if (allowGestureDispatch) {
-                            Modifier
-                                .pointerInput(config) {
-                                    detectTapGestures(
-                                        onTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                            IslandStateHub.executeGesture(context, config.singleTapAction)
-                                        },
-                                        onDoubleTap = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            IslandStateHub.executeGesture(context, config.doubleTapAction)
-                                        },
-                                        onLongPress = {
-                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                            IslandStateHub.executeGesture(context, config.longPressAction)
-                                        }
-                                    )
-                                }
-                                .pointerInput(config) {
-                                    detectHorizontalDragGestures(
-                                        onDragStart = { dragAccum = 0f },
-                                        onDragEnd = {
-                                            if (dragAccum < -45f) {
+                    .width(animatedWidth + glowBuffer * 2)
+                    .heightIn(min = 48.dp)
+                    .height(animatedHeight + glowBuffer * 2),
+                contentAlignment = Alignment.Center
+            ) {
+                Box(
+                    modifier = Modifier
+                        .width(animatedWidth)
+                        .height(animatedHeight)
+                        .clip(pillShape)
+                        .then(themedPillModifier(config.theme, pillShape))
+                        .semantics { contentDescription = "Dynamic Island floating capsule" }
+                        .testTag("dynamic_island_pill")
+                        .then(
+                            if (allowGestureDispatch) {
+                                Modifier
+                                    .draggable(
+                                        orientation = Orientation.Horizontal,
+                                        state = rememberDraggableState { delta -> dragAccum += delta },
+                                        onDragStarted = { dragAccum = 0f },
+                                        onDragStopped = {
+                                            if (dragAccum < -42f) {
                                                 IslandStateHub.executeGesture(context, config.swipeLeftAction)
-                                            } else if (dragAccum > 45f) {
+                                            } else if (dragAccum > 42f) {
                                                 IslandStateHub.executeGesture(context, config.swipeRightAction)
                                             }
                                             dragAccum = 0f
-                                        },
-                                        onHorizontalDrag = { _, delta -> dragAccum += delta }
+                                        }
                                     )
-                                }
-                        } else Modifier
-                    )
-            ) {
-                if (config.theme == IslandTheme.DOT_MATRIX) {
-                    DotMatrixPillBackground()
-                }
+                                    .then(
+                                        if (!isExpanded) {
+                                            Modifier.clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = null
+                                            ) {
+                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                IslandStateHub.executeGesture(context, config.singleTapAction)
+                                            }
+                                        } else {
+                                            Modifier
+                                        }
+                                    )
+                            } else Modifier
+                        )
+                ) {
+                    if (config.theme == IslandTheme.DOT_MATRIX) {
+                        DotMatrixPillBackground()
+                    }
 
-                AnimatedContent(
-                    targetState = isExpanded to runtime.activeEvent,
-                    transitionSpec = { fadeIn(tween(180)) togetherWith fadeOut(tween(140)) },
-                    label = "pill_content"
-                ) { (expanded, event) ->
-                    if (expanded) {
-                        when (event) {
-                            IslandEventType.NOTIFICATION -> runtime.activeNotification?.let {
-                                ExpandedNotificationCard(it, onReplyFocusChanged)
-                            } ?: ExpandedQuickDockCard(config, runtime.flashlightOn)
-                            IslandEventType.MEDIA -> runtime.activeMedia?.let {
-                                ExpandedMediaCard(it)
-                            } ?: ExpandedQuickDockCard(config, runtime.flashlightOn)
-                            IslandEventType.CALL -> runtime.activeCall?.let {
-                                ExpandedCallCard(it)
-                            } ?: ExpandedQuickDockCard(config, runtime.flashlightOn)
-                            IslandEventType.TIMER -> ExpandedTimerCard(runtime.timer)
-                            IslandEventType.STOPWATCH -> ExpandedStopwatchCard(runtime.stopwatch)
-                            IslandEventType.CHARGING, IslandEventType.BATTERY_LOW ->
-                                ExpandedBatteryCard(runtime.battery)
-                            IslandEventType.BLUETOOTH -> ExpandedBluetoothCard(runtime.bluetooth)
-                            IslandEventType.RINGER_MODE -> ExpandedRingerCard(runtime.ringerMode)
-                            IslandEventType.LIVE_ACTIVITY -> runtime.liveActivity?.let {
-                                ExpandedLiveActivityCard(it)
-                            } ?: ExpandedQuickDockCard(config, runtime.flashlightOn)
-                            else -> ExpandedQuickDockCard(config, runtime.flashlightOn)
+                    AnimatedContent(
+                        targetState = isExpanded to runtime.activeEvent,
+                        transitionSpec = { fadeIn(tween(120)) togetherWith fadeOut(tween(90)) },
+                        label = "pill_content"
+                    ) { (expanded, event) ->
+                        if (expanded) {
+                            when (event) {
+                                IslandEventType.NOTIFICATION -> runtime.activeNotification?.let {
+                                    ExpandedNotificationCard(it, onReplyFocusChanged)
+                                } ?: ExpandedMinimalCard(
+                                    label = "No active alert",
+                                    onClose = { IslandStateHub.expandOrCollapse(false) }
+                                )
+                                IslandEventType.MEDIA -> runtime.activeMedia?.let {
+                                    ExpandedMediaCard(it)
+                                } ?: ExpandedMinimalCard(
+                                    label = "No active media",
+                                    onClose = { IslandStateHub.expandOrCollapse(false) }
+                                )
+                                IslandEventType.CALL -> runtime.activeCall?.let {
+                                    ExpandedCallCard(it)
+                                } ?: ExpandedMinimalCard(
+                                    label = "No active call",
+                                    onClose = { IslandStateHub.expandOrCollapse(false) }
+                                )
+                                IslandEventType.TIMER -> ExpandedTimerCard(runtime.timer)
+                                IslandEventType.STOPWATCH -> ExpandedStopwatchCard(runtime.stopwatch)
+                                IslandEventType.CHARGING, IslandEventType.BATTERY_LOW ->
+                                    ExpandedBatteryCard(runtime.battery)
+                                IslandEventType.BLUETOOTH -> ExpandedBluetoothCard(runtime.bluetooth)
+                                IslandEventType.RINGER_MODE -> ExpandedRingerCard(runtime.ringerMode)
+                                IslandEventType.LIVE_ACTIVITY -> runtime.liveActivity?.let {
+                                    ExpandedLiveActivityCard(it)
+                                } ?: ExpandedMinimalCard(
+                                    label = "No live activity",
+                                    onClose = { IslandStateHub.expandOrCollapse(false) }
+                                )
+                                IslandEventType.IDLE -> ExpandedMinimalCard(
+                                    label = "Ready for alerts & media",
+                                    onClose = { IslandStateHub.expandOrCollapse(false) }
+                                )
+                            }
+                        } else {
+                            CompactPillContent(event = event, config = config, runtime = runtime)
                         }
-                    } else {
-                        CompactPillContent(event = event, config = config, runtime = runtime)
                     }
                 }
+
+                // Luminous animated Edge Light around the exact pill perimeter
+                EdgeLightCanvas(
+                    config = config,
+                    cornerRadius = animatedRadius,
+                    trigger = runtime.edgeLightTrigger,
+                    alwaysAnimate = alwaysAnimateEdgeLight,
+                    insetPadding = glowBuffer,
+                    modifier = Modifier.fillMaxSize()
+                )
             }
 
-            // Animated luminous Edge Light tracing the exact pill perimeter
-            EdgeLightCanvas(
-                config = config,
-                cornerRadius = animatedRadius,
-                trigger = runtime.edgeLightTrigger,
-                alwaysAnimate = alwaysAnimateEdgeLight,
-                insetPadding = glowBuffer,
-                modifier = Modifier.fillMaxSize()
-            )
-        }
-
-        // Dual / Split secondary floating bubble (e.g., music on left + timer or notification bubble on right)
-        if (showDualBubble) {
-            SecondarySplitBubble(
-                config = config,
-                runtime = runtime,
-                height = animatedHeight,
-                onClick = { IslandStateHub.expandOrCollapse(true) }
-            )
+            // Dual / Split secondary floating bubble (e.g., music + timer or notification)
+            if (showDualBubble) {
+                SecondarySplitBubble(
+                    config = config,
+                    runtime = runtime,
+                    height = animatedHeight,
+                    onClick = { IslandStateHub.expandOrCollapse(true) }
+                )
+            }
         }
     }
 }
@@ -420,19 +442,9 @@ private fun CompactPillContent(
                     modifier = Modifier.weight(1f)
                 )
             }
-            else -> {
-                // Idle pill: optional network speed / hotspot dot on left, privacy dots on right
-                if (config.networkSpeedEnabled && runtime.network.downloadBytesPerSec > 0) {
-                    Text(
-                        text = "↓${SystemEventMonitor.formatSpeed(runtime.network.downloadBytesPerSec)}",
-                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 9.sp),
-                        color = StatusGreen
-                    )
-                } else if (runtime.network.hotspotActive && config.networkSpeedEnabled) {
-                    Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(Color(0xFF2B7CFF)))
-                }
+            IslandEventType.IDLE -> {
                 Spacer(Modifier.weight(1f))
-                if (config.privacyDotsEnabled) {
+                if (config.privacyDotsEnabled && (runtime.cameraInUse || runtime.micInUse)) {
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         if (runtime.cameraInUse) {
                             Box(modifier = Modifier.size(6.dp).clip(CircleShape).background(StatusGreen))
@@ -445,7 +457,6 @@ private fun CompactPillContent(
             }
         }
 
-        // Always show active privacy dots inline on non-idle pills too
         if (event != IslandEventType.IDLE && config.privacyDotsEnabled && (runtime.cameraInUse || runtime.micInUse)) {
             Spacer(Modifier.width(5.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -477,10 +488,14 @@ private fun SecondarySplitBubble(
     }
     Box(
         modifier = Modifier
-            .size(height)
+            .size(height.coerceAtLeast(36.dp))
             .clip(CircleShape)
             .then(themedPillModifier(config.theme, CircleShape))
-            .pointerInput(Unit) { detectTapGestures(onTap = { onClick() }) },
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = onClick
+            ),
         contentAlignment = Alignment.Center
     ) {
         Icon(

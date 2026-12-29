@@ -7,12 +7,9 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.res.Configuration
-import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioManager
 import android.media.AudioRecordingConfiguration
-import android.net.TrafficStats
-import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Handler
 import android.os.Looper
@@ -20,48 +17,32 @@ import com.example.data.BatteryInfo
 import com.example.data.BluetoothInfo
 import com.example.data.IslandEventType
 import com.example.data.IslandStateHub
-import com.example.data.NetworkTelemetry
 import com.example.data.RingerModeState
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 
 /**
- * Monitors real device hardware & system broadcasts:
- * - Battery % / charging / fast charge / temperature / low battery alerts
- * - Bluetooth ACL connect/disconnect + earbud battery level
- * - Ringer / Vibrate / Silent mode switches
- * - Camera AvailabilityCallback (green privacy dot) + Torch/Flashlight toggle
+ * Purely event-driven system hardware monitor with zero background polling loops or wake locks:
+ * - Battery % / charging / fast charge / temperature / low battery alerts (BroadcastReceiver)
+ * - Bluetooth ACL connect/disconnect + earbud battery level (BroadcastReceiver)
+ * - Ringer / Vibrate / Silent mode switches (BroadcastReceiver)
+ * - Camera AvailabilityCallback (green privacy dot)
  * - AudioRecordingCallback (orange privacy dot)
- * - Network download/upload speeds via TrafficStats & hotspot indicator
  * - Orientation change for smart auto-hide in landscape fullscreen
  */
 class SystemEventMonitor(private val context: Context) {
 
     private val handler = Handler(Looper.getMainLooper())
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
-
     private val cameraManager = context.getSystemService(CameraManager::class.java)
     private val audioManager = context.getSystemService(AudioManager::class.java)
-    private val wifiManager = context.applicationContext.getSystemService(WifiManager::class.java)
 
-    private var backCameraId: String? = null
     private var lastChargingState: Boolean? = null
     private var lastLowBatteryAlerted = false
     private var lastRingerMode: Int? = null
-    private var networkJob: Job? = null
     private var isStarted = false
 
     private val activeCameras = mutableSetOf<String>()
 
     private val cameraCallback = object : CameraManager.AvailabilityCallback() {
         override fun onCameraUnavailable(cameraId: String) {
-            // Avoid counting our own torch toggle as camera-in-use
-            if (IslandStateHub.runtime.value.flashlightOn && cameraId == backCameraId) return
             activeCameras.add(cameraId)
             IslandStateHub.updateRuntime { it.copy(cameraInUse = activeCameras.isNotEmpty()) }
         }
@@ -69,14 +50,6 @@ class SystemEventMonitor(private val context: Context) {
         override fun onCameraAvailable(cameraId: String) {
             activeCameras.remove(cameraId)
             IslandStateHub.updateRuntime { it.copy(cameraInUse = activeCameras.isNotEmpty()) }
-        }
-    }
-
-    private val torchCallback = object : CameraManager.TorchCallback() {
-        override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
-            if (cameraId == backCameraId) {
-                IslandStateHub.updateRuntime { it.copy(flashlightOn = enabled) }
-            }
         }
     }
 
@@ -119,7 +92,6 @@ class SystemEventMonitor(private val context: Context) {
 
     fun start() {
         if (isStarted) return
-        backCameraId = findFlashCameraId()
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_BATTERY_CHANGED)
@@ -139,10 +111,8 @@ class SystemEventMonitor(private val context: Context) {
         updateOrientationAutoHide()
 
         runCatching { cameraManager?.registerAvailabilityCallback(cameraCallback, handler) }
-        runCatching { cameraManager?.registerTorchCallback(torchCallback, handler) }
         runCatching { audioManager?.registerAudioRecordingCallback(recordingCallback, handler) }
 
-        IslandStateHub.toggleFlashlight = { toggleTorch() }
         IslandStateHub.toggleCallMute = {
             audioManager?.let { am ->
                 val newMute = !am.isMicrophoneMute
@@ -164,7 +134,6 @@ class SystemEventMonitor(private val context: Context) {
             }
         }
 
-        startNetworkTelemetry()
         isStarted = true
     }
 
@@ -172,9 +141,7 @@ class SystemEventMonitor(private val context: Context) {
         if (!isStarted) return
         runCatching { context.unregisterReceiver(systemReceiver) }
         runCatching { cameraManager?.unregisterAvailabilityCallback(cameraCallback) }
-        runCatching { cameraManager?.unregisterTorchCallback(torchCallback) }
         runCatching { audioManager?.unregisterAudioRecordingCallback(recordingCallback) }
-        networkJob?.cancel()
         isStarted = false
     }
 
@@ -292,70 +259,10 @@ class SystemEventMonitor(private val context: Context) {
         }.getOrDefault(-1)
     }
 
-    private fun findFlashCameraId(): String? {
-        val cm = cameraManager ?: return null
-        return runCatching {
-            cm.cameraIdList.firstOrNull { id ->
-                val chars = cm.getCameraCharacteristics(id)
-                val hasFlash = chars.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-                val facing = chars.get(CameraCharacteristics.LENS_FACING)
-                hasFlash && facing == CameraCharacteristics.LENS_FACING_BACK
-            }
-        }.getOrNull()
-    }
-
-    fun toggleTorch() {
-        val cm = cameraManager ?: return
-        val id = backCameraId ?: findFlashCameraId() ?: return
-        backCameraId = id
-        val next = !IslandStateHub.runtime.value.flashlightOn
-        runCatching {
-            cm.setTorchMode(id, next)
-            IslandStateHub.updateRuntime { it.copy(flashlightOn = next) }
-        }
-    }
-
     private fun updateOrientationAutoHide() {
         val isLandscape = context.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
         val shouldHide = isLandscape && IslandStateHub.config.value.autoHideLandscapeFullscreen
         IslandStateHub.updateRuntime { it.copy(isHiddenByFullscreen = shouldHide) }
-    }
-
-    private fun startNetworkTelemetry() {
-        networkJob?.cancel()
-        networkJob = scope.launch(Dispatchers.Default) {
-            var prevRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-            var prevTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-            while (isActive) {
-                delay(1500L)
-                if (!IslandStateHub.config.value.networkSpeedEnabled) continue
-                val curRx = TrafficStats.getTotalRxBytes().coerceAtLeast(0L)
-                val curTx = TrafficStats.getTotalTxBytes().coerceAtLeast(0L)
-                val dl = ((curRx - prevRx).coerceAtLeast(0L) / 1.5).toLong()
-                val ul = ((curTx - prevTx).coerceAtLeast(0L) / 1.5).toLong()
-                prevRx = curRx
-                prevTx = curTx
-                val hotspot = checkHotspotEnabled()
-                IslandStateHub.updateRuntime {
-                    it.copy(
-                        network = NetworkTelemetry(
-                            downloadBytesPerSec = dl,
-                            uploadBytesPerSec = ul,
-                            hotspotActive = hotspot
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    private fun checkHotspotEnabled(): Boolean {
-        val wm = wifiManager ?: return false
-        return runCatching {
-            val method = wm.javaClass.getDeclaredMethod("isWifiApEnabled")
-            method.isAccessible = true
-            method.invoke(wm) as? Boolean ?: false
-        }.getOrDefault(false)
     }
 
     companion object {

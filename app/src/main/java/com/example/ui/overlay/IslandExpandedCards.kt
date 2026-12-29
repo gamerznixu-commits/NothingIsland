@@ -1,5 +1,6 @@
 package com.example.ui.overlay
 
+import android.os.SystemClock
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
@@ -308,7 +309,22 @@ fun ExpandedMediaCard(media: ActiveMediaInfo) {
     val accent = Color(media.dominantColorArgb)
     val duration = media.durationMs.coerceAtLeast(1L)
     var draggingValue by remember { mutableStateOf<Float?>(null) }
-    val currentFraction = draggingValue ?: (media.positionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+    var livePositionMs by remember(media.positionMs, media.updatedAtMs, media.isPlaying) {
+        val elapsed = if (media.isPlaying && media.updatedAtMs > 0L) {
+            (SystemClock.elapsedRealtime() - media.updatedAtMs).coerceAtLeast(0L)
+        } else 0L
+        mutableLongStateOf((media.positionMs + elapsed).coerceAtMost(duration))
+    }
+    LaunchedEffect(media.isPlaying, media.updatedAtMs, media.positionMs, duration) {
+        while (media.isPlaying) {
+            val elapsed = if (media.updatedAtMs > 0L) {
+                (SystemClock.elapsedRealtime() - media.updatedAtMs).coerceAtLeast(0L)
+            } else 0L
+            livePositionMs = (media.positionMs + elapsed).coerceAtMost(duration)
+            delay(1000L)
+        }
+    }
+    val currentFraction = draggingValue ?: (livePositionMs.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
 
     Column(
         modifier = Modifier.fillMaxSize().padding(horizontal = 14.dp, vertical = 10.dp),
@@ -367,7 +383,7 @@ fun ExpandedMediaCard(media: ActiveMediaInfo) {
                 horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 Text(
-                    text = formatMs(media.positionMs),
+                    text = formatMs(livePositionMs),
                     style = MaterialTheme.typography.labelSmall,
                     color = SecondaryInk
                 )
@@ -861,99 +877,27 @@ fun ExpandedLiveActivityCard(live: LiveActivityInfo) {
 }
 
 @Composable
-fun ExpandedQuickDockCard(config: IslandConfig, flashlightOn: Boolean) {
-    val context = LocalContext.current
-    val pm = context.packageManager
-
-    Column(
-        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.SpaceBetween
+fun ExpandedMinimalCard(
+    label: String,
+    onClose: () -> Unit
+) {
+    Row(
+        modifier = Modifier.fillMaxSize().padding(horizontal = 18.dp, vertical = 14.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = "QUICK LAUNCH & TORCH",
-                style = MaterialTheme.typography.labelSmall,
-                color = SecondaryInk
+        Text(
+            text = label,
+            style = MaterialTheme.typography.bodyMedium,
+            color = SecondaryInk
+        )
+        IconButton(onClick = onClose) {
+            Icon(
+                imageVector = Icons.Rounded.Close,
+                contentDescription = stringResource(R.string.cd_close_expanded),
+                tint = SecondaryInk,
+                modifier = Modifier.size(18.dp)
             )
-            IconButton(onClick = { IslandStateHub.expandOrCollapse(false) }) {
-                Icon(
-                    imageVector = Icons.Rounded.Close,
-                    contentDescription = stringResource(R.string.cd_close_expanded),
-                    tint = SecondaryInk,
-                    modifier = Modifier.size(18.dp)
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceEvenly,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            // Flashlight shortcut
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                IconButton(
-                    onClick = { IslandStateHub.toggleFlashlight?.invoke() },
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(if (flashlightOn) SignalWhite else SurfaceHigh)
-                        .testTag("pill_dock_torch")
-                ) {
-                    Icon(
-                        imageVector = if (flashlightOn) Icons.Rounded.FlashlightOn else Icons.Rounded.FlashlightOff,
-                        contentDescription = stringResource(R.string.cd_flashlight),
-                        tint = if (flashlightOn) Color.Black else SignalWhite,
-                        modifier = Modifier.size(22.dp)
-                    )
-                }
-                Spacer(Modifier.height(2.dp))
-                Text("TORCH", style = MaterialTheme.typography.labelSmall, color = SecondaryInk)
-            }
-
-            // User-selected favorite apps (up to 4)
-            config.quickLaunchPackages.take(4).forEach { pkg ->
-                val info = remember(pkg) {
-                    runCatching {
-                        val ai = pm.getApplicationInfo(pkg, 0)
-                        val label = pm.getApplicationLabel(ai).toString().take(6)
-                        val icon = ColorExtractor.drawableToBitmap(pm.getApplicationIcon(pkg), 64)
-                        label to icon
-                    }.getOrNull()
-                }
-                if (info != null) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        IconButton(
-                            onClick = { IslandStateHub.openActiveApp(context, pkg) }
-                        ) {
-                            if (info.second != null) {
-                                Image(
-                                    bitmap = info.second!!.asImageBitmap(),
-                                    contentDescription = info.first,
-                                    modifier = Modifier.size(30.dp).clip(RoundedCornerShape(8.dp))
-                                )
-                            }
-                        }
-                        Spacer(Modifier.height(2.dp))
-                        Text(
-                            text = info.first.uppercase(),
-                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Normal),
-                            color = SecondaryInk,
-                            maxLines = 1
-                        )
-                    }
-                }
-            }
-            if (config.quickLaunchPackages.isEmpty()) {
-                Text(
-                    text = "Pin apps in Rules",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = SecondaryInk
-                )
-            }
         }
     }
 }

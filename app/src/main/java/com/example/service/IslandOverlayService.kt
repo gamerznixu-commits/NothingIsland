@@ -13,6 +13,9 @@ import android.os.IBinder
 import android.provider.Settings
 import android.util.TypedValue
 import android.view.Gravity
+import android.view.MotionEvent
+import android.view.View
+import android.view.WindowInsets
 import android.view.WindowManager
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.platform.ComposeView
@@ -41,11 +44,15 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.launch
 
 /**
- * Persistent foreground Service drawing the floating Dynamic Island capsule and Edge Light
- * directly over the punch-hole camera cutout across all apps using WindowManager.
+ * Event-driven foreground Service hosting the floating Dynamic Island capsule inside WindowManager.
+ * - Completely hidden (`View.GONE`) when idle to eliminate visual clutter and GPU/touch overhead.
+ * - Automatically aligned horizontally and vertically to the top DisplayCutout camera punch-hole.
+ * - Uses distinctUntilChanged() so wm.updateViewLayout never interrupts active touch gestures.
+ * - Collapses expanded pill immediately when the user taps outside.
  */
 class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, SavedStateRegistryOwner {
 
@@ -59,6 +66,10 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
     private var layoutParams: WindowManager.LayoutParams? = null
     private var systemMonitor: SystemEventMonitor? = null
     private var overlayAdded = false
+
+    private var cutoutBaseXPx: Int = 0
+    private var cutoutBaseYPx: Int = 0
+    private var currentWindowFocusable: Boolean = false
 
     override val lifecycle: Lifecycle get() = lifecycleRegistry
     override val viewModelStore: ViewModelStore get() = store
@@ -76,7 +87,6 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
             ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
         )
 
-        // Hydrate persisted config immediately when service starts standalone (e.g., on boot)
         val app = application as? NothingIslandApp
         app?.let {
             serviceScope.launch {
@@ -108,35 +118,67 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private fun computeCutoutAnchorPx(wm: WindowManager, collapsedHeightDp: Float): Pair<Int, Int> {
+        val metrics = wm.currentWindowMetrics
+        val displayWidth = metrics.bounds.width()
+        val cutout = metrics.windowInsets
+            .getInsets(WindowInsets.Type.displayCutout())
+        val rawCutout = metrics.windowInsets.displayCutout
+        val topRect = rawCutout?.boundingRects?.firstOrNull { it.top < 200 }
+
+        return if (topRect != null) {
+            val cutoutCenterX = (topRect.left + topRect.right) / 2
+            val displayCenterX = displayWidth / 2
+            val baseX = cutoutCenterX - displayCenterX
+            val pillHeightPx = dpToPx(collapsedHeightDp)
+            val cutoutHeightPx = (topRect.bottom - topRect.top).coerceAtLeast(0)
+            val centeredTopY = (topRect.top - ((pillHeightPx - cutoutHeightPx) / 2)).coerceAtLeast(0)
+            baseX to centeredTopY
+        } else {
+            val fallbackY = if (cutout.top > 0) (cutout.top / 4) else dpToPx(8f)
+            0 to fallbackY
+        }
+    }
+
     private fun attachOverlayWindow() {
         if (overlayAdded || !Settings.canDrawOverlays(this)) return
         val wm = getSystemService(WindowManager::class.java) ?: return
         windowManager = wm
 
         val cfg = IslandStateHub.config.value
+        val (baseX, baseY) = computeCutoutAnchorPx(wm, cfg.collapsedHeight)
+        cutoutBaseXPx = baseX
+        cutoutBaseYPx = baseY
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
-                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
+            buildWindowFlags(focusable = false, watchOutside = false),
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            x = dpToPx(cfg.offsetX)
-            y = dpToPx(cfg.offsetY)
+            x = cutoutBaseXPx + dpToPx(cfg.offsetX)
+            y = (cutoutBaseYPx + dpToPx(cfg.offsetY)).coerceAtLeast(0)
             layoutInDisplayCutoutMode =
                 WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
         }
         layoutParams = params
 
         val view = ComposeView(this).apply {
+            visibility = View.GONE
             setViewCompositionStrategy(ViewCompositionStrategy.DisposeOnViewTreeLifecycleDestroyed)
             setViewTreeLifecycleOwner(this@IslandOverlayService)
             setViewTreeViewModelStoreOwner(this@IslandOverlayService)
             setViewTreeSavedStateRegistryOwner(this@IslandOverlayService)
+            setOnTouchListener { _, event ->
+                if (event.action == MotionEvent.ACTION_OUTSIDE && IslandStateHub.runtime.value.isExpanded) {
+                    IslandStateHub.expandOrCollapse(false)
+                    true
+                } else {
+                    false
+                }
+            }
             setContent {
                 val config by IslandStateHub.config.collectAsStateWithLifecycle()
                 val runtime by IslandStateHub.runtime.collectAsStateWithLifecycle()
@@ -157,48 +199,75 @@ class IslandOverlayService : Service(), LifecycleOwner, ViewModelStoreOwner, Sav
         }
     }
 
+    private data class OverlayLayoutSnapshot(
+        val offsetX: Float,
+        val offsetY: Float,
+        val collapsedHeight: Float,
+        val shouldShow: Boolean,
+        val expanded: Boolean
+    )
+
     private fun observeLayoutChanges() {
         serviceScope.launch {
             combine(IslandStateHub.config, IslandStateHub.runtime) { cfg, rt ->
-                Triple(cfg.offsetX, cfg.offsetY, rt.isExpanded to rt.isHiddenByFullscreen)
-            }.collect { (ox, oy, flags) ->
-                val view = overlayView ?: return@collect
-                val params = layoutParams ?: return@collect
-                val wm = windowManager ?: return@collect
-                if (!overlayAdded) return@collect
-
-                val (expanded, hidden) = flags
-                val newX = dpToPx(ox)
-                val newY = dpToPx(oy)
-                val nextFlags = buildWindowFlags(focusable = false)
-                val changed = params.x != newX || params.y != newY || (!expanded && params.flags != nextFlags)
-
-                view.visibility = if (hidden) android.view.View.GONE else android.view.View.VISIBLE
-
-                if (changed) {
-                    params.x = newX
-                    params.y = newY
-                    if (!expanded) params.flags = nextFlags
-                    runCatching { wm.updateViewLayout(view, params) }
-                }
+                OverlayLayoutSnapshot(
+                    offsetX = cfg.offsetX,
+                    offsetY = cfg.offsetY,
+                    collapsedHeight = cfg.collapsedHeight,
+                    shouldShow = !rt.isHiddenByFullscreen && rt.hasVisibleContent,
+                    expanded = rt.isExpanded
+                )
             }
+                .distinctUntilChanged()
+                .collect { snap ->
+                    val view = overlayView ?: return@collect
+                    val params = layoutParams ?: return@collect
+                    val wm = windowManager ?: return@collect
+                    if (!overlayAdded) return@collect
+
+                    val (baseX, baseY) = computeCutoutAnchorPx(wm, snap.collapsedHeight)
+                    cutoutBaseXPx = baseX
+                    cutoutBaseYPx = baseY
+
+                    val targetVisibility = if (snap.shouldShow) View.VISIBLE else View.GONE
+                    if (view.visibility != targetVisibility) {
+                        view.visibility = targetVisibility
+                    }
+
+                    val newX = cutoutBaseXPx + dpToPx(snap.offsetX)
+                    val newY = (cutoutBaseYPx + dpToPx(snap.offsetY)).coerceAtLeast(0)
+                    val focusable = snap.expanded && currentWindowFocusable
+                    if (!snap.expanded) currentWindowFocusable = false
+                    val newFlags = buildWindowFlags(focusable = focusable, watchOutside = snap.expanded)
+
+                    if (params.x != newX || params.y != newY || params.flags != newFlags) {
+                        params.x = newX
+                        params.y = newY
+                        params.flags = newFlags
+                        runCatching { wm.updateViewLayout(view, params) }
+                    }
+                }
         }
     }
 
     private fun setWindowFocusable(focusable: Boolean) {
+        currentWindowFocusable = focusable
         val view = overlayView ?: return
         val params = layoutParams ?: return
         val wm = windowManager ?: return
         if (!overlayAdded) return
-        params.flags = buildWindowFlags(focusable)
+        val expanded = IslandStateHub.runtime.value.isExpanded
+        params.flags = buildWindowFlags(focusable = focusable, watchOutside = expanded)
         runCatching { wm.updateViewLayout(view, params) }
     }
 
-    private fun buildWindowFlags(focusable: Boolean): Int {
-        val base = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
+    private fun buildWindowFlags(focusable: Boolean, watchOutside: Boolean): Int {
+        var flags = WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL or
             WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
             WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-        return if (focusable) base else (base or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)
+        if (!focusable) flags = flags or WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE
+        if (watchOutside) flags = flags or WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH
+        return flags
     }
 
     private fun dpToPx(dp: Float): Int = TypedValue.applyDimension(

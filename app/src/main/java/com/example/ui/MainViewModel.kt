@@ -90,12 +90,12 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         updateConfig {
             it.copy(
                 offsetX = 0f,
-                offsetY = 10f,
-                collapsedWidth = 96f,
+                offsetY = 0f,
+                collapsedWidth = 104f,
                 collapsedHeight = 32f,
                 cornerRadius = 24f,
                 expandedWidth = 360f,
-                expandedHeight = 176f
+                expandedHeight = 168f
             )
         }
     }

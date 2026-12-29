@@ -180,25 +180,15 @@ fun ThemesAndAppsScreen(
             }
         }
 
-        // Touch Gesture Mapping
+        // Touch Gesture Mapping (single tap expands immediately with zero delay)
         item {
-            NothingSectionHeader(title = "Touch Gesture Mapping", trailing = "PILL")
+            NothingSectionHeader(title = "Gesture Controls", trailing = "INSTANT")
             Spacer(Modifier.height(6.dp))
             NothingCard {
                 GestureDropdownRow(
                     label = "Single Tap",
                     selected = config.singleTapAction,
                     onSelect = { a -> onUpdateConfig { it.copy(singleTapAction = a) } }
-                )
-                GestureDropdownRow(
-                    label = "Double Tap",
-                    selected = config.doubleTapAction,
-                    onSelect = { a -> onUpdateConfig { it.copy(doubleTapAction = a) } }
-                )
-                GestureDropdownRow(
-                    label = "Long Press",
-                    selected = config.longPressAction,
-                    onSelect = { a -> onUpdateConfig { it.copy(longPressAction = a) } }
                 )
                 GestureDropdownRow(
                     label = "Swipe Left",
@@ -209,6 +199,12 @@ fun ThemesAndAppsScreen(
                     label = "Swipe Right",
                     selected = config.swipeRightAction,
                     onSelect = { a -> onUpdateConfig { it.copy(swipeRightAction = a) } }
+                )
+                Text(
+                    text = "Double-tap and long-press delays are disabled so single taps open notifications and music instantly.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = SecondaryInk,
+                    modifier = Modifier.padding(top = 6.dp)
                 )
             }
         }
@@ -262,8 +258,8 @@ fun ThemesAndAppsScreen(
         // Installed Apps header + Search
         item {
             NothingSectionHeader(
-                title = "App Filter, Colors & Dock",
-                trailing = "DOCK ${config.quickLaunchPackages.size}/4"
+                title = "App Filter & Edge Colors",
+                trailing = "${installedApps.size} APPS"
             )
             Spacer(Modifier.height(6.dp))
             OutlinedTextField(
@@ -285,7 +281,7 @@ fun ThemesAndAppsScreen(
             )
             Spacer(Modifier.height(6.dp))
             Text(
-                text = "Toggle triggers island • Palette sets custom edge light • Pin adds to Quick-Launch Dock (max 4).",
+                text = "Toggle enables island alerts • Palette sets custom edge light color.",
                 style = MaterialTheme.typography.bodyMedium,
                 color = SecondaryInk
             )
@@ -363,14 +359,6 @@ fun ThemesAndAppsScreen(
                                 color = if (customColor != null) Color(customColor) else SecondaryInk
                             )
                         }
-                    }
-                    IconButton(onClick = { onToggleQuickLaunch(app.packageName) }) {
-                        Icon(
-                            imageVector = Icons.Rounded.PushPin,
-                            contentDescription = "Pin to quick-launch dock",
-                            tint = if (pinned) StatusGreen else SecondaryInk,
-                            modifier = Modifier.size(18.dp)
-                        )
                     }
                     IconButton(onClick = { colorPickerApp = app }) {
                         Icon(
